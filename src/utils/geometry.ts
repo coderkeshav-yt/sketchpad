@@ -246,6 +246,22 @@ export const isPointInPath = (point: Point, pathPoints: Point[], strokeWidth: nu
   return false;
 };
 
+export const elementsInRect = (rect: { x: number; y: number; width: number; height: number }, elements: DrawingElement[]): string[] => {
+  const r = normalizeRect(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+  return elements
+    .filter(el => {
+      const elRight = el.x + el.width;
+      const elBottom = el.y + el.height;
+      const overlap =
+        el.x < r.x + r.width &&
+        elRight > r.x &&
+        el.y < r.y + r.height &&
+        elBottom > r.y;
+      return overlap;
+    })
+    .map(el => el.id);
+};
+
 const distanceToLineSegment = (point: Point, lineStart: Point, lineEnd: Point): number => {
   const A = point.x - lineStart.x;
   const B = point.y - lineStart.y;

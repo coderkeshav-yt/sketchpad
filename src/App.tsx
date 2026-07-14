@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AppState, DrawingElement, Tool, Point } from './types';
+import { AppState, DrawingElement, Tool, Point, ResizeHandle } from './types';
 import { saveToLocalStorage, loadFromLocalStorage, exportToJSON } from './utils/storage';
-import { generateId, isPointInElement, normalizeRect, getResizeHandle, resizeElement, getPathBounds, isPointInPath } from './utils/geometry';
+import { generateId, isPointInElement, normalizeRect, getResizeHandle, resizeElement, getPathBounds, isPointInPath, elementsInRect } from './utils/geometry';
 import Toolbar from './components/Toolbar';
 import Canvas from './components/Canvas';
 
@@ -33,6 +33,24 @@ const initialState: AppState = {
 function App() {
   const [state, setState] = useState<AppState>(initialState);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Refs for immediate interaction state (avoid stale closure on rapid mousemove)
+  const dragRef = useRef<{
+    dragStart: Point | null;
+    isResizing: boolean;
+    resizeHandle: ResizeHandle;
+    selectedElementId: string | null;
+    isDrawing: boolean;
+  }>({
+    dragStart: null,
+    isResizing: false,
+    resizeHandle: null,
+    selectedElementId: null,
+    isDrawing: false,
+  });
+
+  // Rubber-band selection state
+  const [rubberBand, setRubberBand] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
 
   // Load data from localStorage on mount
   useEffect(() => {
@@ -435,13 +453,12 @@ function App() {
     if (!canvas) return;
 
     const rect = canvas.getBoundingClientRect();
-    // Simplified coordinate transformation
     const screenX = e.clientX - rect.left;
     const screenY = e.clientY - rect.top;
     
-    // Apply zoom and pan transformation
-    const x = (screenX / state.zoom) - state.panOffset.x;
-    const y = (screenY / state.zoom) - state.panOffset.y;
+    // Correct zoom/pan transform: canvasCoord = (screenCoord - panOffset) / zoom
+    const x = (screenX - state.panOffset.x) / state.zoom;
+    const y = (screenY - state.panOffset.y) / state.zoom;
 
     // Handle middle mouse button for panning
     if (e.button === 1) {
@@ -474,7 +491,16 @@ function App() {
 
       if (clickedElement) {
         // Check if clicking on a resize handle
-        const handle = getResizeHandle({ x, y }, clickedElement);
+        const handle = getResizeHandle({ x, y }, clickedElement) as ResizeHandle;
+        
+        // Update ref immediately for responsive drag
+        dragRef.current = {
+          dragStart: { x, y },
+          isResizing: !!handle,
+          resizeHandle: handle,
+          selectedElementId: clickedElement.id,
+          isDrawing: false,
+        };
         
         setState(prev => ({
           ...prev,
@@ -484,10 +510,20 @@ function App() {
           resizeHandle: handle,
         }));
       } else {
+        // Start rubber-band selection
+        dragRef.current = {
+          dragStart: { x, y },
+          isResizing: false,
+          resizeHandle: null,
+          selectedElementId: null,
+          isDrawing: false,
+        };
+        setRubberBand({ x, y, width: 0, height: 0 });
         setState(prev => ({
           ...prev,
           selectedElementId: null,
-          dragStart: null,
+          selectedElementIds: [],
+          dragStart: { x, y },
           isResizing: false,
           resizeHandle: null,
         }));
@@ -542,6 +578,13 @@ function App() {
       };
 
       updateElements(elements => [...elements, newElement]);
+      dragRef.current = {
+        dragStart: { x, y },
+        isResizing: false,
+        resizeHandle: null,
+        selectedElementId: newElement.id,
+        isDrawing: true,
+      };
       setState(prev => ({
         ...prev,
         isDrawing: true,
@@ -564,6 +607,13 @@ function App() {
       };
 
       updateElements(elements => [...elements, newElement]);
+      dragRef.current = {
+        dragStart: { x, y },
+        isResizing: false,
+        resizeHandle: null,
+        selectedElementId: newElement.id,
+        isDrawing: true,
+      };
       setState(prev => ({
         ...prev,
         isDrawing: true,
@@ -598,9 +648,9 @@ function App() {
       return;
     }
 
-    // Apply coordinate transformation for drawing operations
-    const x = (screenX / state.zoom) - state.panOffset.x;
-    const y = (screenY / state.zoom) - state.panOffset.y;
+    // Correct coordinate transform: canvasCoord = (screenCoord - panOffset) / zoom
+    const x = (screenX - state.panOffset.x) / state.zoom;
+    const y = (screenY - state.panOffset.y) / state.zoom;
 
     // Handle eraser tool
     if (state.currentTool === 'eraser' && e.buttons === 1) {
@@ -615,16 +665,17 @@ function App() {
       return;
     }
 
-    if (!state.dragStart) return;
+    // Read from ref for immediate response (avoids stale closure)
+    const { dragStart, isResizing, resizeHandle, selectedElementId, isDrawing } = dragRef.current;
+    if (!dragStart) return;
 
-    if (state.isDrawing && state.selectedElementId) {
-      const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+    if (isDrawing && selectedElementId) {
+      const selectedElement = state.elements.find(el => el.id === selectedElementId);
       
       if (selectedElement?.type === 'draw') {
-        // Add point to free-hand drawing
         updateElements(elements =>
           elements.map(el =>
-            el.id === state.selectedElementId
+            el.id === selectedElementId
               ? {
                   ...el,
                   points: [...(el.points || []), { x, y }],
@@ -634,26 +685,35 @@ function App() {
           )
         );
       } else {
-        // Update other drawing elements
-        const normalized = normalizeRect(state.dragStart.x, state.dragStart.y, x, y);
+        const normalized = normalizeRect(dragStart.x, dragStart.y, x, y);
         
         updateElements(elements =>
           elements.map(el =>
-            el.id === state.selectedElementId
+            el.id === selectedElementId
               ? { ...el, ...normalized }
               : el
           )
         );
       }
-    } else if (state.selectedElementId && state.currentTool === 'select') {
-      const dx = x - state.dragStart.x;
-      const dy = y - state.dragStart.y;
+    } else if (!selectedElementId && state.currentTool === 'select') {
+      // Rubber-band selection
+      const rx = Math.min(dragStart.x, x);
+      const ry = Math.min(dragStart.y, y);
+      const rw = Math.abs(x - dragStart.x);
+      const rh = Math.abs(y - dragStart.y);
+      setRubberBand({ x: rx, y: ry, width: rw, height: rh });
+      
+      // Find elements within the selection rectangle
+      const ids = elementsInRect({ x: rx, y: ry, width: rw, height: rh }, state.elements);
+      setState(prev => ({ ...prev, selectedElementIds: ids }));
+      
+    } else if (selectedElementId && state.currentTool === 'select') {
+      const dx = x - dragStart.x;
+      const dy = y - dragStart.y;
 
-      if (state.isResizing && state.resizeHandle) {
-        // Resize selected element with improved control
-        const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+      if (isResizing && resizeHandle) {
+        const selectedElement = state.elements.find(el => el.id === selectedElementId);
         if (selectedElement) {
-          // Apply grid snapping if enabled
           let adjustedDx = dx;
           let adjustedDy = dy;
           
@@ -665,8 +725,8 @@ function App() {
           
           updateElements(elements =>
             elements.map(el =>
-              el.id === state.selectedElementId
-                ? { ...el, ...resizeElement(el, state.resizeHandle!, adjustedDx, adjustedDy) }
+              el.id === selectedElementId
+                ? { ...el, ...resizeElement(el, resizeHandle!, adjustedDx, adjustedDy) }
                 : el
             )
           );
@@ -675,18 +735,37 @@ function App() {
         // Move selected element
         updateElements(elements =>
           elements.map(el =>
-            el.id === state.selectedElementId
+            el.id === selectedElementId
               ? { ...el, x: el.x + dx, y: el.y + dy }
               : el
           )
         );
 
-        setState(prev => ({ ...prev, dragStart: { x, y } }));
+        // Update ref immediately for smooth continuous drag
+        dragRef.current.dragStart = { x, y };
       }
     }
   };
 
   const handleMouseUp = () => {
+    // Commit rubber-band selection
+    if (rubberBand) {
+      setState(prev => ({
+        ...prev,
+        selectedElementId: prev.selectedElementIds.length === 1 ? prev.selectedElementIds[0] : null,
+      }));
+      setRubberBand(null);
+    }
+
+    // Clear ref immediately
+    dragRef.current = {
+      dragStart: null,
+      isResizing: false,
+      resizeHandle: null,
+      selectedElementId: null,
+      isDrawing: false,
+    };
+
     setState(prev => ({
       ...prev,
       isDrawing: false,
@@ -762,22 +841,8 @@ function App() {
     }
   };
 
-  const handleMouseHover = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (state.currentTool !== 'select' || state.isDrawing || state.isResizing) return;
-
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    // Find selected element and check for resize handles
-    const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
-    if (selectedElement) {
-      const handle = getResizeHandle({ x, y }, selectedElement);
-      // The cursor will be handled in the Canvas component
-    }
+  const handleMouseHover = (_e: React.MouseEvent<HTMLCanvasElement>) => {
+    // Cursor updates are handled in the Canvas component
   };
 
   // Drag and drop visual feedback
@@ -907,7 +972,6 @@ function App() {
         onPaste={handlePaste}
         onDelete={handleDelete}
         onDuplicate={handleDuplicate}
-        onSelectAll={handleSelectAll}
         canUndo={state.historyIndex > 0}
         canRedo={state.historyIndex < state.history.length - 1}
       />
@@ -917,6 +981,7 @@ function App() {
           ref={canvasRef}
           elements={state.elements}
           selectedElementId={state.selectedElementId}
+          selectedElementIds={state.selectedElementIds}
           currentTool={state.currentTool}
           isEditingText={state.isEditingText}
           editingElementId={state.editingElementId}
@@ -926,6 +991,7 @@ function App() {
           darkMode={state.darkMode}
           zoom={state.zoom}
           panOffset={state.panOffset}
+          rubberBand={rubberBand}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}

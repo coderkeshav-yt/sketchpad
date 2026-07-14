@@ -6,6 +6,7 @@ import { getResizeHandle, getCursorForResizeHandle } from '../utils/geometry';
 interface CanvasProps {
   elements: DrawingElement[];
   selectedElementId: string | null;
+  selectedElementIds: string[];
   currentTool: string;
   isEditingText: boolean;
   editingElementId: string | null;
@@ -15,6 +16,7 @@ interface CanvasProps {
   darkMode: boolean;
   zoom: number;
   panOffset: { x: number; y: number };
+  rubberBand: { x: number; y: number; width: number; height: number } | null;
   onMouseDown: (e: React.MouseEvent<HTMLCanvasElement>) => void;
   onMouseMove: (e: React.MouseEvent<HTMLCanvasElement>) => void;
   onMouseUp: () => void;
@@ -34,9 +36,12 @@ const cleanupCache = () => {
   }
 };
 
+const selectedIdsSet = new Set<string>();
+
 const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
   elements,
   selectedElementId,
+  selectedElementIds,
   currentTool,
   isEditingText,
   editingElementId,
@@ -46,6 +51,7 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
   darkMode,
   zoom,
   panOffset,
+  rubberBand,
   onMouseDown,
   onMouseMove,
   onMouseUp,
@@ -54,6 +60,10 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
   onMouseHover,
   onWheel,
 }, ref) => {
+  // Update the shared set for fast lookup
+  selectedIdsSet.clear();
+  if (selectedElementId) selectedIdsSet.add(selectedElementId);
+  selectedElementIds.forEach(id => selectedIdsSet.add(id));
   const animationFrameRef = useRef<number>();
 
   useEffect(() => {
@@ -95,8 +105,20 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
 
       // Draw all elements
       elements.forEach((element) => {
-        drawElement(roughCanvas, element, element.id === selectedElementId);
+        drawElement(roughCanvas, element, selectedIdsSet.has(element.id));
       });
+
+      // Draw rubber-band selection rectangle
+      if (rubberBand && rubberBand.width > 0 && rubberBand.height > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 4]);
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.08)';
+        ctx.strokeRect(rubberBand.x, rubberBand.y, rubberBand.width, rubberBand.height);
+        ctx.fillRect(rubberBand.x, rubberBand.y, rubberBand.width, rubberBand.height);
+        ctx.restore();
+      }
 
       ctx.restore();
     });
@@ -106,7 +128,7 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [elements, selectedElementId, gridEnabled, darkMode, zoom, panOffset, isResizing]);
+  }, [elements, selectedElementId, selectedElementIds, gridEnabled, darkMode, zoom, panOffset, isResizing, rubberBand]);
 
   const drawSimpleGrid = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
     const gridSize = 20;
@@ -506,9 +528,9 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
         const screenX = e.clientX - rect.left;
         const screenY = e.clientY - rect.top;
         
-        // Apply coordinate transformation
-        const x = (screenX / zoom) - panOffset.x;
-        const y = (screenY / zoom) - panOffset.y;
+        // Correct coordinate transform: canvasCoord = (screenCoord - panOffset) / zoom
+        const x = (screenX - panOffset.x) / zoom;
+        const y = (screenY - panOffset.y) / zoom;
 
         const selectedElement = elements.find(el => el.id === selectedElementId);
         if (selectedElement) {

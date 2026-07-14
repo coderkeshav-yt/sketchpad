@@ -27,7 +27,6 @@ interface ToolbarProps {
   onPaste: () => void;
   onDelete: () => void;
   onDuplicate: () => void;
-  onSelectAll: () => void;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -58,7 +57,6 @@ const Toolbar: React.FC<ToolbarProps> = ({
   onPaste,
   onDelete,
   onDuplicate,
-  onSelectAll,
   canUndo,
   canRedo,
 }) => {
