@@ -249,8 +249,9 @@ function App() {
   };
 
   const handleCopy = () => {
-    if (state.selectedElementId) {
-      const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      const selectedElement = state.elements.find(el => el.id === id);
       if (selectedElement) {
         setState(prev => ({ ...prev, clipboard: [selectedElement] }));
       }
@@ -390,15 +391,17 @@ function App() {
   };
 
   const handleDelete = () => {
-    if (state.selectedElementId) {
-      updateElements(elements => elements.filter(el => el.id !== state.selectedElementId));
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      updateElements(elements => elements.filter(el => el.id !== id));
       setState(prev => ({ ...prev, selectedElementId: null }));
     }
   };
 
   const handleDuplicate = () => {
-    if (state.selectedElementId) {
-      const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      const selectedElement = state.elements.find(el => el.id === id);
       if (selectedElement) {
         const newElement = {
           ...selectedElement,
