@@ -788,6 +788,8 @@ function App() {
           updateElementDuringDrag(selectedElementId, patch);
           didDragRef.current = true;
           setDraggedElementId(selectedElementId);
+          // Update dragStart after each resize step so delta doesn't accumulate
+          dragRef.current.dragStart = { x, y };
         }
       } else {
         // Move selected element (no history push for smoothness)
