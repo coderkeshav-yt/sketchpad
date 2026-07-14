@@ -17,6 +17,7 @@ interface CanvasProps {
   zoom: number;
   panOffset: { x: number; y: number };
   rubberBand: { x: number; y: number; width: number; height: number } | null;
+  draggedElementId: string | null;
   onMouseDown: (e: React.MouseEvent<HTMLCanvasElement>) => void;
   onMouseMove: (e: React.MouseEvent<HTMLCanvasElement>) => void;
   onMouseUp: () => void;
@@ -52,6 +53,7 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
   zoom,
   panOffset,
   rubberBand,
+  draggedElementId,
   onMouseDown,
   onMouseMove,
   onMouseUp,
@@ -128,7 +130,7 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [elements, selectedElementId, selectedElementIds, gridEnabled, darkMode, zoom, panOffset, isResizing, rubberBand]);
+  }, [elements, selectedElementId, selectedElementIds, gridEnabled, darkMode, zoom, panOffset, isResizing, rubberBand, draggedElementId]);
 
   const drawSimpleGrid = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
     const gridSize = 20;
@@ -160,6 +162,23 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
 
   const drawElement = (roughCanvas: any, element: DrawingElement, isSelected: boolean) => {
     const { x, y, width, height, strokeColor, fillColor, strokeWidth, type, id, seed } = element;
+
+    // Draw drag shadow for the element being actively dragged
+    if (element.id === draggedElementId && !isResizing) {
+      const canvas = roughCanvas.canvas;
+      const ctx = canvas.getContext('2d');
+      if (ctx && ctx.save) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(59, 130, 246, 0.3)';
+        ctx.shadowBlur = 12;
+        ctx.shadowOffsetX = 2;
+        ctx.shadowOffsetY = 2;
+        // Draw a transparent rect just for the shadow effect
+        ctx.fillStyle = 'transparent';
+        ctx.fillRect(x, y, width, height);
+        ctx.restore();
+      }
+    }
 
     // Skip drawing if element has no dimensions (except for text and draw)
     if (type !== 'text' && type !== 'draw' && (width === 0 || height === 0)) return;
@@ -520,8 +539,10 @@ const Canvas = forwardRef<HTMLCanvasElement, CanvasProps>(({
   const [currentCursor, setCurrentCursor] = useState('cursor-crosshair');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    // Update cursor based on hover position
-    if (currentTool === 'select' && selectedElementId && !isResizing) {
+    // Show grabbing cursor while actively dragging
+    if (draggedElementId) {
+      setCurrentCursor('cursor-grabbing');
+    } else if (currentTool === 'select' && selectedElementId && !isResizing) {
       const canvas = ref as React.RefObject<HTMLCanvasElement>;
       if (canvas.current) {
         const rect = canvas.current.getBoundingClientRect();

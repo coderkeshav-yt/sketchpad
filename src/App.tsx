@@ -51,6 +51,12 @@ function App() {
 
   // Rubber-band selection state
   const [rubberBand, setRubberBand] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  // Tracks whether a drag actually moved (to commit history on mouseup)
+  const didDragRef = useRef(false);
+  // Dragged element ID for visual feedback
+  const [draggedElementId, setDraggedElementId] = useState<string | null>(null);
+
+  const MIN_DRAG_DISTANCE = 4;
 
   // Load data from localStorage on mount
   useEffect(() => {
@@ -78,6 +84,29 @@ function App() {
         elements: newElements,
         history: newHistory.slice(-50), // Keep last 50 states
         historyIndex: Math.min(newHistory.length - 1, 49)
+      };
+    });
+  }, []);
+
+  // Update element position/resize during drag WITHOUT pushing to history (for smoothness)
+  const updateElementDuringDrag = useCallback((elementId: string, patch: Partial<DrawingElement>) => {
+    setState(prev => ({
+      ...prev,
+      elements: prev.elements.map(el =>
+        el.id === elementId ? { ...el, ...patch } : el
+      ),
+    }));
+  }, []);
+
+  // Commit current elements to history (called once on mouseup after drag)
+  const commitToHistory = useCallback(() => {
+    setState(prev => {
+      const newHistory = prev.history.slice(0, prev.historyIndex + 1);
+      newHistory.push([...prev.elements]);
+      return {
+        ...prev,
+        history: newHistory.slice(-50),
+        historyIndex: Math.min(newHistory.length - 1, 49),
       };
     });
   }, []);
@@ -220,8 +249,9 @@ function App() {
   };
 
   const handleCopy = () => {
-    if (state.selectedElementId) {
-      const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      const selectedElement = state.elements.find(el => el.id === id);
       if (selectedElement) {
         setState(prev => ({ ...prev, clipboard: [selectedElement] }));
       }
@@ -361,15 +391,17 @@ function App() {
   };
 
   const handleDelete = () => {
-    if (state.selectedElementId) {
-      updateElements(elements => elements.filter(el => el.id !== state.selectedElementId));
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      updateElements(elements => elements.filter(el => el.id !== id));
       setState(prev => ({ ...prev, selectedElementId: null }));
     }
   };
 
   const handleDuplicate = () => {
-    if (state.selectedElementId) {
-      const selectedElement = state.elements.find(el => el.id === state.selectedElementId);
+    const id = state.selectedElementId || dragRef.current.selectedElementId;
+    if (id) {
+      const selectedElement = state.elements.find(el => el.id === id);
       if (selectedElement) {
         const newElement = {
           ...selectedElement,
@@ -478,7 +510,30 @@ function App() {
     }
 
     if (state.currentTool === 'select') {
-      // Find element at click position
+      // Step 1: Check if clicking on a resize handle of the ALREADY selected element
+      // (handles extend outside the bounding box, so isPointInElement would miss them)
+      const alreadySelected = state.elements.find(el => el.id === state.selectedElementId);
+      if (alreadySelected) {
+        const handle = getResizeHandle({ x, y }, alreadySelected) as ResizeHandle;
+        if (handle) {
+          dragRef.current = {
+            dragStart: { x, y },
+            isResizing: true,
+            resizeHandle: handle,
+            selectedElementId: alreadySelected.id,
+            isDrawing: false,
+          };
+          setState(prev => ({
+            ...prev,
+            dragStart: { x, y },
+            isResizing: true,
+            resizeHandle: handle,
+          }));
+          return;
+        }
+      }
+
+      // Step 2: Find element at click position
       const clickedElement = state.elements
         .slice()
         .reverse()
@@ -490,10 +545,9 @@ function App() {
         });
 
       if (clickedElement) {
-        // Check if clicking on a resize handle
+        // Check if clicking on a resize handle of the new element
         const handle = getResizeHandle({ x, y }, clickedElement) as ResizeHandle;
         
-        // Update ref immediately for responsive drag
         dragRef.current = {
           dragStart: { x, y },
           isResizing: !!handle,
@@ -510,7 +564,7 @@ function App() {
           resizeHandle: handle,
         }));
       } else {
-        // Start rubber-band selection
+        // Step 3: Click on empty space → start rubber-band selection
         dragRef.current = {
           dragStart: { x, y },
           isResizing: false,
@@ -696,12 +750,16 @@ function App() {
         );
       }
     } else if (!selectedElementId && state.currentTool === 'select') {
-      // Rubber-band selection
+      // Rubber-band selection (only if dragged more than minimum distance)
+      const dist = Math.sqrt((x - dragStart.x) ** 2 + (y - dragStart.y) ** 2);
+      if (dist < MIN_DRAG_DISTANCE) return;
+
       const rx = Math.min(dragStart.x, x);
       const ry = Math.min(dragStart.y, y);
       const rw = Math.abs(x - dragStart.x);
       const rh = Math.abs(y - dragStart.y);
       setRubberBand({ x: rx, y: ry, width: rw, height: rh });
+      didDragRef.current = true;
       
       // Find elements within the selection rectangle
       const ids = elementsInRect({ x: rx, y: ry, width: rw, height: rh }, state.elements);
@@ -710,6 +768,12 @@ function App() {
     } else if (selectedElementId && state.currentTool === 'select') {
       const dx = x - dragStart.x;
       const dy = y - dragStart.y;
+
+      // Minimum drag threshold before moving/resizing
+      if (!didDragRef.current) {
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < MIN_DRAG_DISTANCE) return;
+      }
 
       if (isResizing && resizeHandle) {
         const selectedElement = state.elements.find(el => el.id === selectedElementId);
@@ -723,23 +787,20 @@ function App() {
             adjustedDy = Math.round(dy / gridSize) * gridSize;
           }
           
-          updateElements(elements =>
-            elements.map(el =>
-              el.id === selectedElementId
-                ? { ...el, ...resizeElement(el, resizeHandle!, adjustedDx, adjustedDy) }
-                : el
-            )
-          );
+          const patch = resizeElement(selectedElement, resizeHandle!, adjustedDx, adjustedDy);
+          updateElementDuringDrag(selectedElementId, patch);
+          didDragRef.current = true;
+          setDraggedElementId(selectedElementId);
+          // Update dragStart after each resize step so delta doesn't accumulate
+          dragRef.current.dragStart = { x, y };
         }
       } else {
-        // Move selected element
-        updateElements(elements =>
-          elements.map(el =>
-            el.id === selectedElementId
-              ? { ...el, x: el.x + dx, y: el.y + dy }
-              : el
-          )
-        );
+        // Move selected element (no history push for smoothness)
+        const selectedEl = state.elements.find(el => el.id === selectedElementId);
+        if (!selectedEl) return;
+        updateElementDuringDrag(selectedElementId, { x: selectedEl.x + dx, y: selectedEl.y + dy });
+        didDragRef.current = true;
+        setDraggedElementId(selectedElementId);
 
         // Update ref immediately for smooth continuous drag
         dragRef.current.dragStart = { x, y };
@@ -748,6 +809,12 @@ function App() {
   };
 
   const handleMouseUp = () => {
+    // Commit history after drag/resize (one entry instead of one per mousemove)
+    if (didDragRef.current) {
+      commitToHistory();
+      didDragRef.current = false;
+    }
+
     // Commit rubber-band selection
     if (rubberBand) {
       setState(prev => ({
@@ -756,6 +823,9 @@ function App() {
       }));
       setRubberBand(null);
     }
+
+    // Clear drag visual feedback
+    setDraggedElementId(null);
 
     // Clear ref immediately
     dragRef.current = {
@@ -992,6 +1062,7 @@ function App() {
           zoom={state.zoom}
           panOffset={state.panOffset}
           rubberBand={rubberBand}
+          draggedElementId={draggedElementId}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
