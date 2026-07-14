@@ -507,7 +507,30 @@ function App() {
     }
 
     if (state.currentTool === 'select') {
-      // Find element at click position
+      // Step 1: Check if clicking on a resize handle of the ALREADY selected element
+      // (handles extend outside the bounding box, so isPointInElement would miss them)
+      const alreadySelected = state.elements.find(el => el.id === state.selectedElementId);
+      if (alreadySelected) {
+        const handle = getResizeHandle({ x, y }, alreadySelected) as ResizeHandle;
+        if (handle) {
+          dragRef.current = {
+            dragStart: { x, y },
+            isResizing: true,
+            resizeHandle: handle,
+            selectedElementId: alreadySelected.id,
+            isDrawing: false,
+          };
+          setState(prev => ({
+            ...prev,
+            dragStart: { x, y },
+            isResizing: true,
+            resizeHandle: handle,
+          }));
+          return;
+        }
+      }
+
+      // Step 2: Find element at click position
       const clickedElement = state.elements
         .slice()
         .reverse()
@@ -519,10 +542,9 @@ function App() {
         });
 
       if (clickedElement) {
-        // Check if clicking on a resize handle
+        // Check if clicking on a resize handle of the new element
         const handle = getResizeHandle({ x, y }, clickedElement) as ResizeHandle;
         
-        // Update ref immediately for responsive drag
         dragRef.current = {
           dragStart: { x, y },
           isResizing: !!handle,
@@ -539,7 +561,7 @@ function App() {
           resizeHandle: handle,
         }));
       } else {
-        // Start rubber-band selection
+        // Step 3: Click on empty space → start rubber-band selection
         dragRef.current = {
           dragStart: { x, y },
           isResizing: false,
